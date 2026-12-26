@@ -97,8 +97,7 @@ export default function AdminHomePage() {
         <div>
           <p className="eyebrow mb-2">Padrón · Tipo</p>
           <p className="mb-2 text-sm text-[var(--muted)]">
-            Categorías estatutarias S.V.I.F. (Cap. I): Activo, Temporal, Asociado, Aspirante,
-            Colectivo, Correspondiente y Honorario.
+            Categorías del HUB AgroForest. Votan Activo y Asociado. El tipo es obligatorio.
           </p>
           <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
             {(overview?.member_type_counts ?? []).map((item) => (
@@ -121,8 +120,8 @@ export default function AdminHomePage() {
         <div>
           <p className="eyebrow mb-2">Padrón · Elegibilidad electoral</p>
           <p className="mb-2 text-sm text-[var(--muted)]">
-            Estatus ACTIVE + Vivo confirmado + Tipo con voto (Activo/Temporal/Fundador; vacío =
-            Activo).
+            Estatus ACTIVE + Vivo confirmado + Tipo con voto (Activo y Asociado). El tipo vacío no
+            vota.
           </p>
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="card-panel">

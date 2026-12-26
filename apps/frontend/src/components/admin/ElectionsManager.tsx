@@ -24,6 +24,8 @@ type Election = {
   state_id?: string | null;
   start_time: string;
   quorum_threshold_pct: string;
+  contest_mode?: string;
+  convocation_round?: number;
 };
 
 
@@ -79,6 +81,7 @@ const STATUS_LABEL: Record<string, string> = {
   ACTIVE: "Activa",
   CLOSED: "Cerrada",
   TALLIED: "Escrutada",
+  DESERTED: "Desierta",
 };
 
 function statusClass(status: string): string {
@@ -95,6 +98,8 @@ function statusClass(status: string): string {
       return "elections-status elections-status--closed";
     case "TALLIED":
       return "elections-status elections-status--tallied";
+    case "DESERTED":
+      return "elections-status elections-status--deserted";
     default:
       return "elections-status";
   }
@@ -232,6 +237,7 @@ export function ElectionsManager() {
         body: JSON.stringify({
           title: String(form.get("title") ?? "").trim(),
           voting_type: "SLATE_PLURALITY",
+          contest_mode: String(form.get("contest_mode") ?? "BOARD_SLATE"),
           start_time: datetimeLocalToUtcIso(String(form.get("start_time") ?? "")),
           end_time: datetimeLocalToUtcIso(String(form.get("end_time") ?? "")),
           quorum_threshold_pct: Number(form.get("quorum_threshold_pct") ?? 30),
@@ -633,6 +639,15 @@ export function ElectionsManager() {
                     defaultValue={30}
                     required
                   />
+                </label>
+                <label className="text-sm font-bold md:col-span-2">
+                  Modalidad
+                  <select className="input-field mt-1" name="contest_mode" defaultValue="BOARD_SLATE">
+                    <option value="BOARD_SLATE">Junta Directiva (plancha integral)</option>
+                    <option value="UNINOMINAL">
+                      Uninominal (proceso independiente con plancha de un candidato)
+                    </option>
+                  </select>
                 </label>
                 <label className="text-sm font-bold">
                   Alcance

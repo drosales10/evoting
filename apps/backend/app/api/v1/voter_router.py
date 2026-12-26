@@ -87,6 +87,7 @@ class VoterElectionResponse(BaseModel):
     has_voted: bool
     slate_set_hash: str
     zkp_verification_enabled: bool
+    contest_mode: str = "BOARD_SLATE"
     positions: list[VoterPositionResponse]
     slates: list[VoterSlateResponse]
 
@@ -346,6 +347,7 @@ async def get_voter_election(
         has_voted=eligibility.has_voted,
         slate_set_hash=slate_set_hash([str(slate.id) for slate in slates]),
         zkp_verification_enabled=settings.zkp_verification_enabled,
+        contest_mode=election.contest_mode,
         positions=[VoterPositionResponse.model_validate(position) for position in positions],
         slates=[
             VoterSlateResponse(
@@ -716,11 +718,8 @@ async def cast_voter_ballot(
         session,
         organization_id=claims.org_id,
         event_type="BALLOT_CAST",
-        actor_id_hash=hashlib.sha256(str(claims.sub).encode("utf-8")).hexdigest(),
-        details={
-            "election_id": str(election.id),
-            "receipt_hash": ballot.receipt_hash,
-        },
+        actor_id_hash=None,
+        details={"election_id": str(election.id)},
     )
     try:
         await session.commit()

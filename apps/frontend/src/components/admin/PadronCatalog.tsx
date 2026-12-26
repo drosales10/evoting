@@ -51,6 +51,8 @@ type PadronSummary = {
   member_type_counts: Array<{ member_type: string; count: number }>;
   eligible_voter_count: number;
   ineligible_voter_count: number;
+  voting_member_types?: string[];
+  roster_locked?: boolean;
 };
 
 type TerritoryUnit = { id: string; code: string; name: string; parent_id?: string | null };
@@ -102,6 +104,7 @@ const ELECTION_STATUS: Record<string, string> = {
   ACTIVE: "En votación",
   CLOSED: "Cerrada",
   TALLIED: "Escrutada",
+  DESERTED: "Desierta",
 };
 
 const SCOPE_LABEL: Record<string, string> = {
@@ -189,7 +192,7 @@ function formToPayload(form: MemberFormState) {
     dni: form.dni.trim(),
     email: form.email.trim(),
     status: form.status || "ACTIVE",
-    member_type: form.member_type.trim() || null,
+    member_type: form.member_type.trim(),
     membership_months: Number(form.membership_months) || 0,
     decade: form.decade ? Number(form.decade) : null,
     graduation_year: form.graduation_year ? Number(form.graduation_year) : null,
@@ -696,6 +699,8 @@ export function PadronCatalog() {
         member_type_counts: payload.member_type_counts ?? [],
         eligible_voter_count: payload.eligible_voter_count,
         ineligible_voter_count: payload.ineligible_voter_count,
+        voting_member_types: payload.voting_member_types,
+        roster_locked: payload.roster_locked,
       });
     });
     return () => {
@@ -1028,9 +1033,13 @@ export function PadronCatalog() {
           <div>
             <p className="eyebrow mb-2">Tipo de miembro</p>
             <p className="mb-2 text-sm text-[var(--muted)]">
-              Categorías del Capítulo I de los Estatutos S.V.I.F.: Activo y Temporal (voto
-              electoral de órganos), Asociado, Aspirante, Colectivo, Correspondiente y Honorario.
-              Otros tipos aparecen automáticamente si existen en el padrón.
+              Categorías de membresía del HUB AgroForest. Votan{" "}
+              {(summary?.voting_member_types ?? ["Activo", "Asociado"]).join(" y ")}. El tipo es
+              obligatorio; un registro sin tipo no entra al padrón electoral. Otros tipos aparecen
+              si existen en el padrón.
+              {summary?.roster_locked
+                ? " El padrón está en veda: no se pueden cambiar correos, documentos ni altas hasta publicar el acta."
+                : ""}
             </p>
             <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
               {(summary?.member_type_counts ?? []).map((item) => (
@@ -1052,7 +1061,9 @@ export function PadronCatalog() {
           <div>
             <p className="eyebrow mb-2">Elegibilidad electoral</p>
             <p className="mb-2 text-sm text-[var(--muted)]">
-              ACTIVE + Vivo confirmado + Tipo con voto (Activo/Temporal/Fundador; vacío = Activo).
+              ACTIVE + Vivo confirmado + Tipo con voto (
+              {(summary?.voting_member_types ?? ["Activo", "Asociado"]).join(" y ")}). El tipo vacío
+              no vota.
             </p>
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="card-panel">
@@ -1224,7 +1235,8 @@ export function PadronCatalog() {
           <input
             className="input-field"
             list="member-type-options"
-            placeholder="Tipo (Activo, Temporal, Asociado…)"
+            placeholder="Tipo obligatorio (Activo o Asociado…)"
+            required
             value={form.member_type}
             onChange={(e) => setForm({ ...form, member_type: e.target.value })}
           />
@@ -1695,7 +1707,8 @@ export function PadronCatalog() {
                   <input
                     className="input-field mt-1"
                     list="member-type-options"
-                    placeholder="Activo, Temporal, Asociado, Aspirante…"
+                    placeholder="Activo, Asociado, Aspirante…"
+                    required
                     value={editForm.member_type}
                     onChange={(e) => setEditForm({ ...editForm, member_type: e.target.value })}
                   />

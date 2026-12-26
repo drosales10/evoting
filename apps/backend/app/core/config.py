@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 WORKSPACE_ROOT = Path(__file__).resolve().parents[4]
@@ -63,6 +64,18 @@ class Settings(BaseSettings):
     @property
     def pilot_overrides_allowed(self) -> bool:
         return self.environment == "development" and self.voter_test_mode
+
+    @model_validator(mode="after")
+    def reject_voter_test_mode_in_production(self) -> "Settings":
+        if self.is_production and self.voter_test_mode:
+            msg = (
+                "VOTER_TEST_MODE cannot be enabled when ENVIRONMENT is production, prod or staging"
+            )
+            raise ValueError(msg)
+        if self.is_production and self.voter_test_code:
+            msg = "VOTER_TEST_CODE must be empty when ENVIRONMENT is production, prod or staging"
+            raise ValueError(msg)
+        return self
 
 
 @lru_cache

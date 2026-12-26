@@ -27,8 +27,9 @@ Migración: `0009_territorial_hierarchy.py` (`elections.scope_level`, `region_id
 Al abrir el registro se crea una fila `member_election_status` por cada miembro **dentro del alcance** de la elección. Un miembro es elegible cuando:
 
 - pertenece al territorio del `scope_level`;
-- `members.status = ACTIVE`; y
-- `members.alive = true`.
+- `members.status = ACTIVE`;
+- `members.alive = true`; y
+- `members.member_type` pertenece a `organizations.voting_member_types` (por defecto `Activo` y `Asociado`). El tipo vacío no vota.
 
 Los miembros inactivos, fallecidos o cuyo campo `Vivo` no esté confirmado como `true` quedan en el snapshot como no elegibles. El snapshot conserva `has_voted = false` y no escribe ninguna referencia en `encrypted_ballots`.
 
@@ -96,7 +97,7 @@ La migración `0006_election_activation` agrega de forma compatible `elections.a
 
 ## Cierre y preparación del escrutinio
 
-La elección puede cerrarse mediante `POST /api/v1/admin/elections/{election_id}/close`. En operación normal, el backend exige que termine la ventana de votación y que se cumpla el quórum. Para este piloto local existe un cierre explícito con `force_pilot=true`, permitido únicamente con `environment=development` y `VOTER_TEST_MODE=true`; queda registrado como `ELECTION_CLOSED` con conteos agregados y motivo, sin guardar identidad ni selección.
+La elección puede cerrarse mediante `POST /api/v1/admin/elections/{election_id}/close`. En operación normal, el backend exige que termine la ventana de votación y que se cumpla el quórum (30 % en primera convocatoria, redondeado al entero superior). Si no hay quórum, `POST .../declare-deserted` pasa la elección a `DESERTED` sin descifrar la urna. Luego `POST .../second-convocation` crea la segunda jornada con quórum del 15 %, a iniciar dentro de 15 días. Para este piloto local existe un cierre explícito con `force_pilot=true`, permitido únicamente con `environment=development` y `VOTER_TEST_MODE=true`; queda registrado como `ELECTION_CLOSED` con conteos agregados y motivo, sin guardar identidad ni selección.
 
 Con 2750 elegibles y un quórum configurado de 8%, se requieren 220 votos. Ocho votos representan una validación técnica del piloto, no el cumplimiento del quórum electoral. El reporte de preparación está disponible en:
 

@@ -40,6 +40,11 @@ class Organization(CreatedAtMixin, Base):
     slug: Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     geojson: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    voting_member_types: Mapped[list[Any]] = mapped_column(
+        JSONB,
+        nullable=False,
+        server_default=text("'[\"Activo\", \"Asociado\"]'::jsonb"),
+    )
 
 
 class Member(CreatedAtMixin, Base):
@@ -163,6 +168,14 @@ class Election(CreatedAtMixin, Base):
     signing_public_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    contest_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="BOARD_SLATE")
+    convocation_round: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    parent_election_id: Mapped[UUID | None] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        ForeignKey("elections.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    deserted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Position(CreatedAtMixin, Base):

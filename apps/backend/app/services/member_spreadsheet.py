@@ -199,7 +199,7 @@ def _parse_row(row: tuple[Any, ...], columns: dict[str, int], row_number: int) -
         dni=_required_text(value("Documento"), "Documento"),
         email=_required_text(value("Correo electrónico"), "Correo electrónico").lower(),
         status=_status(value("Estatus")),
-        member_type=_text(value("Tipo")),
+        member_type=_required_text(value("Tipo"), "Tipo"),
         membership_months=_optional_int(value("Membresía"), "Membresía") or 0,
         decade=_optional_int(value("Década"), "Década"),
         graduation_year=_optional_int(value("Año de Graduación"), "Año de Graduación"),

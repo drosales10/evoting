@@ -49,6 +49,7 @@ type VoterElection = {
   has_voted: boolean;
   slate_set_hash: string;
   zkp_verification_enabled: boolean;
+  contest_mode?: string;
   slates: VoterSlate[];
 };
 
@@ -754,8 +755,9 @@ export function VoterBallot() {
 
           <ul className="ballot-info-list">
             <li>
-              Seleccione una plancha. Los candidatos asociados se muestran como información de la
-              plancha seleccionada.
+              {election.contest_mode === "UNINOMINAL"
+                ? "Seleccione un candidato. En esta elección uninominal cada opción es una plancha de un solo integrante."
+                : "Seleccione una plancha. Los candidatos asociados se muestran como información de la plancha seleccionada."}
             </li>
             <li>Su voto se cifra en el navegador y no se almacena junto con su identidad.</li>
             <li>Solo puede emitir un voto para esta elección.</li>
@@ -767,10 +769,16 @@ export function VoterBallot() {
             </div>
           ) : (
             <>
-              <h3 className="ballot-section-title">Seleccione una plancha</h3>
+              <h3 className="ballot-section-title">
+                {election.contest_mode === "UNINOMINAL"
+                  ? "Seleccione un candidato"
+                  : "Seleccione una plancha"}
+              </h3>
               <div className="ballot-slate-grid" role="radiogroup" aria-labelledby={`${slateGroupId}-label`}>
                 <span id={`${slateGroupId}-label`} className="sr-only">
-                  Planchas disponibles
+                  {election.contest_mode === "UNINOMINAL"
+                    ? "Candidatos disponibles"
+                    : "Planchas disponibles"}
                 </span>
                 {election.slates.map((slate) => {
                   const selected = selectedSlate === slate.id;

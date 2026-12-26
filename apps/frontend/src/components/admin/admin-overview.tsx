@@ -69,6 +69,9 @@ type AdminElection = {
   state_id?: string | null;
   activated_at: string | null;
   created_at: string;
+  contest_mode?: string;
+  convocation_round?: number;
+  parent_election_id?: string | null;
 };
 
 type AdminElectionActivationResponse = {
@@ -495,6 +498,7 @@ export function AdminOverview({
         body: JSON.stringify({
           title: String(form.get("title") ?? "").trim(),
           voting_type: "SLATE_PLURALITY",
+          contest_mode: String(form.get("contest_mode") ?? "BOARD_SLATE"),
           start_time: datetimeLocalToUtcIso(startTime),
           end_time: datetimeLocalToUtcIso(endTime),
           quorum_threshold_pct: Number(form.get("quorum_threshold_pct") ?? 30),
@@ -599,6 +603,83 @@ export function AdminOverview({
       );
     } catch (error: unknown) {
       notify.error(error instanceof Error ? error.message : "No se pudo cerrar la elección.");
+    } finally {
+      setLifecycleBusyId(null);
+    }
+  }
+
+  async function handleDeclareDeserted(election: AdminElection) {
+    setLifecycleBusyId(election.id);
+    const apiUrl = clientApiBase();
+    const csrfToken = window.sessionStorage.getItem("evoting_admin_csrf");
+    if (!csrfToken) {
+      notify.error("Sesión ADMIN sin CSRF. Inicia sesión nuevamente.");
+      setLifecycleBusyId(null);
+      return;
+    }
+    try {
+      const payload = await requestApiJson<{ election_status: string; quorum_required: number }>(
+        `${apiUrl}/api/v1/admin/elections/${election.id}/declare-deserted`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": csrfToken,
+          },
+          body: JSON.stringify({
+            reason: "Declaratoria de elección desierta por falta de quórum, sin descifrar la urna",
+          }),
+        },
+      );
+      setElections((current) =>
+        current.map((item) =>
+          item.id === election.id ? { ...item, status: payload.election_status } : item,
+        ),
+      );
+      notify.success(
+        `Elección desierta. Se requerían ${payload.quorum_required} votos. La urna permanece cifrada.`,
+      );
+    } catch (error: unknown) {
+      notify.error(error instanceof Error ? error.message : "No se pudo declarar desierta.");
+    } finally {
+      setLifecycleBusyId(null);
+    }
+  }
+
+  async function handleSecondConvocation(election: AdminElection, event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setLifecycleBusyId(election.id);
+    const form = new FormData(event.currentTarget);
+    const apiUrl = clientApiBase();
+    const csrfToken = window.sessionStorage.getItem("evoting_admin_csrf");
+    if (!csrfToken) {
+      notify.error("Sesión ADMIN sin CSRF. Inicia sesión nuevamente.");
+      setLifecycleBusyId(null);
+      return;
+    }
+    try {
+      const payload = await requestApiJson<AdminElection>(
+        `${apiUrl}/api/v1/admin/elections/${election.id}/second-convocation`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": csrfToken,
+          },
+          body: JSON.stringify({
+            start_time: datetimeLocalToUtcIso(String(form.get("start_time") ?? "")),
+            end_time: datetimeLocalToUtcIso(String(form.get("end_time") ?? "")),
+          }),
+        },
+      );
+      setElections((current) => [payload, ...current]);
+      notify.success("Segunda convocatoria creada en borrador, con quórum del 15 %.");
+    } catch (error: unknown) {
+      notify.error(
+        error instanceof Error ? error.message : "No se pudo crear la segunda convocatoria.",
+      );
     } finally {
       setLifecycleBusyId(null);
     }
@@ -1068,7 +1149,7 @@ export function AdminOverview({
     eligibilityPageSafe * ELIGIBILITY_PAGE_SIZE,
   );
   const visibleElections = showArchivada
-    ? elections.filter((e) => e.status === "TALLIED" || e.status === "CLOSED")
+    ? elections.filter((e) => e.status === "TALLIED" || e.status === "CLOSED" || e.status === "DESERTED")
     : showCiclo && isElectionsFocus
       ? elections.filter((e) => e.status !== "TALLIED")
       : elections;
@@ -1146,8 +1227,7 @@ export function AdminOverview({
         <div>
           <span className="eyebrow">Padrón · Tipo</span>
           <p className="mt-1 text-sm text-[var(--muted)]">
-            Categorías estatutarias S.V.I.F. (Cap. I): Activo, Temporal, Asociado, Aspirante,
-            Colectivo, Correspondiente y Honorario.
+            Categorías del HUB AgroForest. Votan Activo y Asociado. El tipo es obligatorio.
           </p>
           <div className="surface-grid mt-2 !my-0 sm:!grid-cols-2 md:!grid-cols-3 xl:!grid-cols-4">
             {(overview.member_type_counts ?? []).map((item) => (
@@ -1161,7 +1241,7 @@ export function AdminOverview({
         <div>
           <span className="eyebrow">Padrón · Elegibilidad electoral</span>
           <p className="mt-1 text-sm text-[var(--muted)]">
-            ACTIVE + Vivo + Tipo con voto (Activo/Temporal/Fundador).
+            ACTIVE + Vivo + Tipo con voto (Activo y Asociado). El tipo vacío no vota.
           </p>
           <div className="surface-grid mt-2 !my-0 sm:!grid-cols-2 xl:!grid-cols-2">
             <div className="surface-card">
@@ -1247,6 +1327,11 @@ export function AdminOverview({
           <label htmlFor="election-start">Inicio</label><input id="election-start" name="start_time" type="datetime-local" required />
           <label htmlFor="election-end">Fin</label><input id="election-end" name="end_time" type="datetime-local" required />
           <label htmlFor="election-quorum">Quórum (%)</label><input id="election-quorum" name="quorum_threshold_pct" type="number" min="0" max="100" step="0.01" defaultValue="30" required />
+          <label htmlFor="election-contest">Modalidad</label>
+          <select id="election-contest" name="contest_mode" defaultValue="BOARD_SLATE">
+            <option value="BOARD_SLATE">Junta Directiva (plancha integral)</option>
+            <option value="UNINOMINAL">Uninominal (plancha de un candidato)</option>
+          </select>
           <label htmlFor="election-scope">Alcance territorial</label>
           <select id="election-scope" name="scope_level" defaultValue="NATIONAL" required>
             <option value="NATIONAL">Nacional (N1)</option>
@@ -1286,7 +1371,11 @@ export function AdminOverview({
             <article className="election-item" key={election.id}>
               <div>
                 <h3>{election.title}</h3>
-                <p>{election.voting_type} · Quórum {election.quorum_threshold_pct}% · Alcance {election.scope_level ?? "NATIONAL"}</p>
+                <p>
+                  {election.contest_mode === "UNINOMINAL" ? "Uninominal" : election.voting_type}
+                  {" · "}Quórum {election.quorum_threshold_pct}% · Alcance {election.scope_level ?? "NATIONAL"}
+                  {election.convocation_round === 2 ? " · Segunda convocatoria" : ""}
+                </p>
                 <p>Estado: {election.status}</p>
                 <p className="mt-2 break-all font-mono text-xs text-[var(--muted)]">
                   ID: {election.id}
@@ -1379,7 +1468,33 @@ export function AdminOverview({
                       >
                         {lifecycleBusyId === election.id ? "Cerrando…" : "Cerrar piloto (solo dev)"}
                       </button>
+                      <button
+                        className="button button-secondary inline-button"
+                        type="button"
+                        disabled={lifecycleBusyId === election.id}
+                        onClick={() => void handleDeclareDeserted(election)}
+                      >
+                        Declarar desierta
+                      </button>
                     </>
+                  ) : null}
+                  {showLifecycleActions && election.status === "DESERTED" && (election.convocation_round ?? 1) === 1 ? (
+                    <form
+                      className="auth-form"
+                      onSubmit={(event) => void handleSecondConvocation(election, event)}
+                    >
+                      <span className="form-message">
+                        Elección desierta. La urna no se descifra. Abra la segunda convocatoria
+                        dentro de 15 días con quórum del 15 %.
+                      </span>
+                      <label htmlFor={`second-start-${election.id}`}>Inicio segunda convocatoria</label>
+                      <input id={`second-start-${election.id}`} name="start_time" type="datetime-local" required />
+                      <label htmlFor={`second-end-${election.id}`}>Fin segunda convocatoria</label>
+                      <input id={`second-end-${election.id}`} name="end_time" type="datetime-local" required />
+                      <button className="button button-primary inline-button" type="submit" disabled={lifecycleBusyId === election.id}>
+                        Crear segunda convocatoria
+                      </button>
+                    </form>
                   ) : null}
                   {showLifecycleActions && election.status === "CLOSED" ? (
                     <form className="auth-form" onSubmit={(event) => void handlePublishTally(election, event)}>

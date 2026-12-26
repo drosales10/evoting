@@ -1,6 +1,6 @@
 import hashlib
 import re
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
 from io import BytesIO
 from pathlib import Path
@@ -66,7 +66,6 @@ from app.services.member_deletion import (
     race_condition_deletion_conflict,
 )
 from app.services.member_metrics import (
-    VOTING_MEMBER_TYPE_KEYS,
     build_member_type_counts,
     evaluate_voter_eligibility,
 )
@@ -79,11 +78,24 @@ from app.services.member_spreadsheet import (
 )
 from app.services.tally_acta import build_official_acta
 from app.services.tally_artifact import artifact_sha256, verify_artifact
+from app.services.voting_rules import (
+    SECOND_CONVOCATION_DAYS,
+    SECOND_CONVOCATION_QUORUM,
+    declared_member_type_or_422,
+    load_voting_member_types,
+    require_roster_unlocked,
+    roster_is_locked,
+    validate_uninominal_structure,
+    voting_sql_keys,
+)
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 ELECTION_MANAGER_ROLES = frozenset({"SUPER_ADMIN", "ELECTORAL_JUSTICE"})
 MEMBER_MANAGER_ROLES = frozenset({"SUPER_ADMIN", "ELECTORAL_JUSTICE"})
-ElectionStatus = Literal["DRAFT", "REGISTRATION", "FREEZE", "ACTIVE", "CLOSED", "TALLIED"]
+ElectionStatus = Literal[
+    "DRAFT", "REGISTRATION", "FREEZE", "ACTIVE", "CLOSED", "TALLIED", "DESERTED"
+]
+ContestMode = Literal["BOARD_SLATE", "UNINOMINAL"]
 MENTION_SEPARATOR = re.compile(r"[;\n|]+")
 
 
@@ -118,6 +130,8 @@ class AdminOverviewResponse(BaseModel):
     ineligible_voter_count: int = Field(ge=0)
     election_count: int = Field(ge=0)
     encrypted_ballot_count: int = Field(ge=0)
+    voting_member_types: list[str] = Field(default_factory=list)
+    roster_locked: bool = False
 
 
 class AdminMemberCreateRequest(BaseModel):
@@ -129,7 +143,7 @@ class AdminMemberCreateRequest(BaseModel):
     membership_months: int = Field(default=0, ge=0, le=1200)
     registry_code: str | None = Field(default=None, max_length=50)
     status: str | None = Field(default=None, max_length=50)
-    member_type: str | None = Field(default=None, max_length=50)
+    member_type: str = Field(min_length=1, max_length=50)
     decade: int | None = Field(default=None, ge=0, le=2100)
     graduation_year: int | None = Field(default=None, ge=1900, le=2100)
     semester: str | None = Field(default=None, max_length=10)
@@ -204,7 +218,7 @@ class AdminMemberUpdateRequest(BaseModel):
     membership_months: int = Field(default=0, ge=0, le=1200)
     registry_code: str | None = Field(default=None, max_length=50)
     status: str = Field(default="ACTIVE", max_length=50)
-    member_type: str | None = Field(default=None, max_length=50)
+    member_type: str = Field(min_length=1, max_length=50)
     decade: int | None = Field(default=None, ge=0, le=2100)
     graduation_year: int | None = Field(default=None, ge=1900, le=2100)
     semester: str | None = Field(default=None, max_length=10)
@@ -365,6 +379,7 @@ class AdminElectionCreateRequest(BaseModel):
     end_time: datetime
     quorum_threshold_pct: Decimal = Field(default=Decimal("30.00"), ge=0, le=100)
     scope_level: Literal["NATIONAL", "REGIONAL", "STATE"] = "NATIONAL"
+    contest_mode: ContestMode = "BOARD_SLATE"
     region_id: UUID | None = None
     state_id: UUID | None = None
 
@@ -399,6 +414,10 @@ class AdminElectionResponse(BaseModel):
     quorum_threshold_pct: Decimal
     status: ElectionStatus
     scope_level: str = "NATIONAL"
+    contest_mode: str = "BOARD_SLATE"
+    convocation_round: int = 1
+    parent_election_id: UUID | None = None
+    deserted_at: datetime | None = None
     region_id: UUID | None = None
     state_id: UUID | None = None
     activated_at: datetime | None
@@ -462,6 +481,59 @@ class AdminElectionCloseRequest(BaseModel):
 
     force_pilot: bool = False
     reason: str = Field(min_length=10, max_length=255)
+
+
+class AdminElectionDesertRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(min_length=10, max_length=255)
+
+
+class AdminElectionDesertResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    election_id: UUID
+    election_status: ElectionStatus
+    deserted_at: datetime
+    eligible_member_count: int = Field(ge=0)
+    voted_member_count: int = Field(ge=0)
+    ballot_count: int = Field(ge=0)
+    quorum_threshold_pct: Decimal
+    quorum_required: int = Field(ge=0)
+    quorum_met: bool
+
+
+class AdminSecondConvocationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start_time: datetime
+    end_time: datetime
+    title: str | None = Field(default=None, min_length=3, max_length=255)
+
+    @model_validator(mode="after")
+    def validate_schedule(self) -> "AdminSecondConvocationRequest":
+        for value, field_name in (
+            (self.start_time, "start_time"),
+            (self.end_time, "end_time"),
+        ):
+            if value.tzinfo is None or value.utcoffset() is None:
+                raise ValueError(f"{field_name} must include a timezone")
+        if self.end_time <= self.start_time:
+            raise ValueError("end_time must be after start_time")
+        return self
+
+
+class AdminVotingRulesResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    voting_member_types: list[str] = Field(min_length=1)
+    roster_locked: bool
+
+
+class AdminVotingRulesUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    voting_member_types: list[str] = Field(min_length=1, max_length=20)
 
 
 class AdminElectionCloseResponse(BaseModel):
@@ -679,11 +751,13 @@ def _eligibility_reason(
     status_value: str,
     alive: bool | None,
     member_type: str | None = None,
+    voting_types: tuple[str, ...] | None = None,
 ) -> str:
     return evaluate_voter_eligibility(
         status=status_value,
         alive=alive,
         member_type=member_type,
+        voting_types=voting_types,
     ).reason
 
 
@@ -731,20 +805,14 @@ async def _member_type_counts(
     ).all()
     return [
         MemberTypeCount(member_type=label, count=count)
-        for label, count in build_member_type_counts(
-            ((raw, int(value)) for raw, value in rows)
-        )
+        for label, count in build_member_type_counts(((raw, int(value)) for raw, value in rows))
     ]
 
 
-def _member_has_voting_type_clause():
-    """SQL predicate matching member_type_grants_vote()."""
+def _member_has_voting_type_clause(voting_types: tuple[str, ...]):
+    """SQL predicate matching member_type_grants_vote() for the organization."""
     normalized = func.lower(func.trim(Member.member_type))
-    return or_(
-        Member.member_type.is_(None),
-        func.trim(Member.member_type) == "",
-        normalized.in_(tuple(sorted(VOTING_MEMBER_TYPE_KEYS))),
-    )
+    return normalized.in_(voting_sql_keys(voting_types))
 
 
 async def _eligible_voter_counts(
@@ -752,6 +820,7 @@ async def _eligible_voter_counts(
     organization_id: UUID,
 ) -> tuple[int, int]:
     """Return (eligible_voter_count, ineligible_voter_count) for the live padrón."""
+    voting_types = await load_voting_member_types(session, organization_id)
     eligible = int(
         (
             await session.execute(
@@ -761,7 +830,7 @@ async def _eligible_voter_counts(
                     Member.organization_id == organization_id,
                     Member.status == "ACTIVE",
                     Member.alive.is_(True),
-                    _member_has_voting_type_clause(),
+                    _member_has_voting_type_clause(voting_types),
                 )
             )
         ).scalar_one()
@@ -1121,6 +1190,46 @@ async def admin_overview(
         encrypted_ballot_count=await _count_for_organization(
             session, EncryptedBallot, claims.org_id
         ),
+        voting_member_types=list(await load_voting_member_types(session, claims.org_id)),
+        roster_locked=await roster_is_locked(session, claims.org_id),
+    )
+
+
+@router.get("/organization/voting-rules", response_model=AdminVotingRulesResponse)
+async def get_organization_voting_rules(
+    response: Response,
+    claims: Annotated[AccessClaims, Depends(_require_election_manager)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> AdminVotingRulesResponse:
+    """Return the organization voting types and whether the roster is frozen."""
+    response.headers["Cache-Control"] = "no-store"
+    return AdminVotingRulesResponse(
+        voting_member_types=list(await load_voting_member_types(session, claims.org_id)),
+        roster_locked=await roster_is_locked(session, claims.org_id),
+    )
+
+
+@router.put("/organization/voting-rules", response_model=AdminVotingRulesResponse)
+async def update_organization_voting_rules(
+    payload: AdminVotingRulesUpdateRequest,
+    response: Response,
+    claims: Annotated[AccessClaims, Depends(_require_election_manager)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> AdminVotingRulesResponse:
+    """Replace the membership types that may vote in this organization."""
+    response.headers["Cache-Control"] = "no-store"
+    await require_roster_unlocked(session, claims.org_id)
+    organization = await session.scalar(
+        select(Organization).where(Organization.id == claims.org_id)
+    )
+    if organization is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found")
+    cleaned = [declared_member_type_or_422(item) for item in payload.voting_member_types]
+    organization.voting_member_types = cleaned
+    await session.commit()
+    return AdminVotingRulesResponse(
+        voting_member_types=list(await load_voting_member_types(session, claims.org_id)),
+        roster_locked=False,
     )
 
 
@@ -1162,9 +1271,7 @@ async def list_admin_members(
     if alive is not None:
         filters.append(Member.alive.is_(alive))
 
-    total = int(
-        (await session.execute(select(func.count(Member.id)).where(*filters))).scalar_one()
-    )
+    total = int((await session.execute(select(func.count(Member.id)).where(*filters))).scalar_one())
     order = Member.full_name.asc()
     if sort == "created_at":
         order = Member.created_at.desc()
@@ -1201,14 +1308,21 @@ async def create_admin_member(
 ) -> AdminMemberResponse:
     """Create an active roster member inside the authenticated organization."""
     response.headers["Cache-Control"] = "no-store"
-    region_id, state_id, municipality_id, region_label, state_label, municipality_label = (
-        await _resolve_member_territory(
-            session,
-            claims.org_id,
-            region_id=payload.region_id,
-            state_id=payload.state_id,
-            municipality_id=payload.municipality_id,
-        )
+    await require_roster_unlocked(session, claims.org_id)
+    member_type = declared_member_type_or_422(payload.member_type)
+    (
+        region_id,
+        state_id,
+        municipality_id,
+        region_label,
+        state_label,
+        municipality_label,
+    ) = await _resolve_member_territory(
+        session,
+        claims.org_id,
+        region_id=payload.region_id,
+        state_id=payload.state_id,
+        municipality_id=payload.municipality_id,
     )
     member = Member(
         organization_id=claims.org_id,
@@ -1217,7 +1331,7 @@ async def create_admin_member(
         dni=payload.dni,
         registry_code=payload.registry_code,
         status=payload.status or "ACTIVE",
-        member_type=payload.member_type,
+        member_type=member_type,
         membership_months=payload.membership_months,
         decade=payload.decade,
         graduation_year=payload.graduation_year,
@@ -1276,6 +1390,7 @@ async def import_admin_members(
 ) -> AdminMemberImportResponse:
     """Import the administrative roster from the documented XLSX contract."""
     response.headers["Cache-Control"] = "no-store"
+    await require_roster_unlocked(session, claims.org_id)
     if not file.filename or Path(file.filename).suffix.casefold() != ".xlsx":
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
@@ -1414,21 +1529,37 @@ async def update_admin_member(
     """Update roster fields and territorial relations for a member."""
     response.headers["Cache-Control"] = "no-store"
     member = await _get_organization_member(session, member_id, claims.org_id)
-    region_id, state_id, municipality_id, region_label, state_label, municipality_label = (
-        await _resolve_member_territory(
-            session,
-            claims.org_id,
-            region_id=payload.region_id,
-            state_id=payload.state_id,
-            municipality_id=payload.municipality_id,
+    member_type = declared_member_type_or_422(payload.member_type)
+    if await roster_is_locked(session, claims.org_id) and (
+        payload.email != member.email or payload.dni != member.dni
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "El padrón está en veda: no se pueden cambiar el correo ni el documento "
+                "desde el congelamiento hasta la publicación del acta."
+            ),
         )
+    (
+        region_id,
+        state_id,
+        municipality_id,
+        region_label,
+        state_label,
+        municipality_label,
+    ) = await _resolve_member_territory(
+        session,
+        claims.org_id,
+        region_id=payload.region_id,
+        state_id=payload.state_id,
+        municipality_id=payload.municipality_id,
     )
     member.email = payload.email
     member.full_name = payload.full_name
     member.dni = payload.dni
     member.registry_code = payload.registry_code
     member.status = payload.status
-    member.member_type = payload.member_type
+    member.member_type = member_type
     member.membership_months = payload.membership_months
     member.decade = payload.decade
     member.graduation_year = payload.graduation_year
@@ -1467,6 +1598,7 @@ async def delete_admin_member(
 ) -> Response:
     """Delete a roster member only when no electoral or live auth record refers to it."""
     response.headers["Cache-Control"] = "no-store"
+    await require_roster_unlocked(session, claims.org_id)
     member = await _get_organization_member(session, member_id, claims.org_id)
 
     # Drop consumed/expired OTP noise, then load all blockers in one round-trip
@@ -1619,6 +1751,7 @@ async def upload_admin_member_document(
 ) -> AdminMemberDocumentResponse:
     """Store a PDF curriculum or academic work for a roster member."""
     response.headers["Cache-Control"] = "no-store"
+    await require_roster_unlocked(session, claims.org_id)
     member = await _get_organization_member(session, member_id, claims.org_id)
     normalized_kind = kind.strip().upper()
     if normalized_kind not in MEMBER_DOCUMENT_KINDS:
@@ -1720,6 +1853,7 @@ async def delete_admin_member_document(
 ) -> Response:
     """Remove one PDF from a member profile."""
     response.headers["Cache-Control"] = "no-store"
+    await require_roster_unlocked(session, claims.org_id)
     await _get_organization_member(session, member_id, claims.org_id)
     document = await session.get(MemberDocument, document_id)
     if (
@@ -1785,9 +1919,7 @@ async def get_admin_election_results(
         if public_key_pem and hash_matches:
             loaded_key = load_pem_public_key(public_key_pem.encode("utf-8"))
             if isinstance(loaded_key, RSAPublicKey):
-                signature_valid = verify_artifact(
-                    tally.artifact, tally.signature, loaded_key
-                )
+                signature_valid = verify_artifact(tally.artifact, tally.signature, loaded_key)
     except (AttributeError, TypeError, ValueError) as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1853,6 +1985,8 @@ async def create_admin_election(
         quorum_threshold_pct=payload.quorum_threshold_pct,
         status="DRAFT",
         scope_level=payload.scope_level,
+        contest_mode=payload.contest_mode,
+        convocation_round=1,
         region_id=payload.region_id,
         state_id=payload.state_id,
     )
@@ -1977,11 +2111,13 @@ async def open_election_registration(
             scope_filters.append(func.upper(func.trim(Member.section)).in_(state_labels))
         members_query = members_query.where(or_(*scope_filters))
     members = await session.scalars(members_query)
+    voting_types = await load_voting_member_types(session, claims.org_id)
     for member in members:
         decision = evaluate_voter_eligibility(
             status=member.status,
             alive=member.alive,
             member_type=member.member_type,
+            voting_types=voting_types,
         )
         session.add(
             MemberElectionStatus(
@@ -2217,6 +2353,7 @@ async def activate_election(
             status_code=status.HTTP_409_CONFLICT,
             detail="Election requires at least one candidate before activation",
         )
+    await validate_uninominal_structure(session, organization_id=claims.org_id, election=election)
 
     public_key = payload.public_key
     signing_public_key = payload.signing_public_key or public_key
@@ -2362,9 +2499,7 @@ async def close_election(
     if not quorum_met and not pilot_override:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                f"Quorum not met: {voted_count} votes received; " f"{quorum_required} required"
-            ),
+            detail=(f"Quorum not met: {voted_count} votes received; {quorum_required} required"),
         )
 
     closed_at = datetime.now(UTC)
@@ -2421,6 +2556,210 @@ async def close_election(
         quorum_met=quorum_met,
         pilot_override=pilot_override,
     )
+
+
+@router.post(
+    "/elections/{election_id}/declare-deserted",
+    response_model=AdminElectionDesertResponse,
+)
+async def declare_election_deserted(
+    election_id: UUID,
+    payload: AdminElectionDesertRequest,
+    response: Response,
+    claims: Annotated[AccessClaims, Depends(_require_election_mutation)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> AdminElectionDesertResponse:
+    """Declare a first-round election deserted without decrypting the urn."""
+    response.headers["Cache-Control"] = "no-store"
+    election = await session.scalar(
+        select(Election)
+        .where(Election.id == election_id, Election.organization_id == claims.org_id)
+        .with_for_update()
+    )
+    if election is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Election not found")
+    if election.status != "ACTIVE":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only ACTIVE elections can be declared deserted",
+        )
+    if election.end_time > datetime.now(UTC):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Election voting window is still open",
+        )
+    eligible_count, voted_count, ballot_count = await _election_participation_counts(
+        session, election.id, claims.org_id
+    )
+    quorum_required = _required_quorum_votes(eligible_count, election.quorum_threshold_pct)
+    quorum_met = voted_count >= quorum_required
+    if quorum_met:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Quorum was met; close the election instead of declaring it deserted",
+        )
+    deserted_at = datetime.now(UTC)
+    election.status = "DESERTED"
+    election.deserted_at = deserted_at
+    await append_audit_event(
+        session,
+        organization_id=claims.org_id,
+        event_type="ELECTION_DESERTED",
+        actor_id_hash=_actor_hash(claims.sub),
+        details={
+            "election_id": str(election.id),
+            "eligible_member_count": eligible_count,
+            "voted_member_count": voted_count,
+            "ballot_count": ballot_count,
+            "quorum_threshold_pct": str(election.quorum_threshold_pct),
+            "quorum_required": quorum_required,
+            "reason": payload.reason,
+        },
+    )
+    await session.commit()
+    return AdminElectionDesertResponse(
+        election_id=election.id,
+        election_status=cast(ElectionStatus, election.status),
+        deserted_at=deserted_at,
+        eligible_member_count=eligible_count,
+        voted_member_count=voted_count,
+        ballot_count=ballot_count,
+        quorum_threshold_pct=election.quorum_threshold_pct,
+        quorum_required=quorum_required,
+        quorum_met=False,
+    )
+
+
+@router.post(
+    "/elections/{election_id}/second-convocation",
+    response_model=AdminElectionResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_second_convocation(
+    election_id: UUID,
+    payload: AdminSecondConvocationRequest,
+    response: Response,
+    claims: Annotated[AccessClaims, Depends(_require_election_mutation)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> AdminElectionResponse:
+    """Open a second convocation with 15% quorum after a deserted first round."""
+    response.headers["Cache-Control"] = "no-store"
+    parent = await _get_organization_election(session, election_id, claims.org_id)
+    if parent.status != "DESERTED" or parent.convocation_round != 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only a deserted first convocation can open a second round",
+        )
+    existing = await session.scalar(
+        select(Election.id).where(
+            Election.organization_id == claims.org_id,
+            Election.parent_election_id == parent.id,
+        )
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A second convocation already exists for this election",
+        )
+    deserted_at = parent.deserted_at or datetime.now(UTC)
+    if payload.start_time > deserted_at + timedelta(days=SECOND_CONVOCATION_DAYS):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="La segunda convocatoria debe iniciar dentro de los 15 días siguientes",
+        )
+    child = Election(
+        organization_id=claims.org_id,
+        title=payload.title or f"{parent.title} — segunda convocatoria",
+        voting_type=parent.voting_type,
+        start_time=payload.start_time,
+        end_time=payload.end_time,
+        quorum_threshold_pct=Decimal(SECOND_CONVOCATION_QUORUM),
+        status="DRAFT",
+        scope_level=parent.scope_level,
+        contest_mode=parent.contest_mode,
+        convocation_round=2,
+        parent_election_id=parent.id,
+        region_id=parent.region_id,
+        state_id=parent.state_id,
+    )
+    session.add(child)
+    await session.flush()
+    positions = list(
+        (
+            await session.scalars(
+                select(Position)
+                .where(Position.election_id == parent.id)
+                .order_by(Position.display_order.asc(), Position.created_at.asc())
+            )
+        ).all()
+    )
+    position_map: dict[UUID, UUID] = {}
+    for position in positions:
+        copied = Position(
+            election_id=child.id,
+            title=position.title,
+            code=position.code,
+            is_required=position.is_required,
+            display_order=position.display_order,
+        )
+        session.add(copied)
+        await session.flush()
+        position_map[position.id] = copied.id
+    slates = list(
+        (
+            await session.scalars(
+                select(Slate).where(
+                    Slate.organization_id == claims.org_id,
+                    Slate.election_id == parent.id,
+                )
+            )
+        ).all()
+    )
+    for slate in slates:
+        copied_slate = Slate(
+            organization_id=claims.org_id,
+            election_id=child.id,
+            name=slate.name,
+            slogan=slate.slogan,
+            logo_url=slate.logo_url,
+            work_plan_pdf_url=slate.work_plan_pdf_url,
+            video_url=slate.video_url,
+            proxy_member_id=slate.proxy_member_id,
+            status=slate.status,
+            validation_hash=slate.validation_hash,
+        )
+        session.add(copied_slate)
+        await session.flush()
+        candidates = list(
+            (await session.scalars(select(Candidate).where(Candidate.slate_id == slate.id))).all()
+        )
+        for candidate in candidates:
+            mapped_position = position_map.get(candidate.position_id)
+            if mapped_position is None:
+                continue
+            session.add(
+                Candidate(
+                    slate_id=copied_slate.id,
+                    position_id=mapped_position,
+                    member_id=candidate.member_id,
+                    bio=candidate.bio,
+                    photo_url=candidate.photo_url,
+                )
+            )
+    await append_audit_event(
+        session,
+        organization_id=claims.org_id,
+        event_type="ELECTION_SECOND_CONVOCATION",
+        actor_id_hash=_actor_hash(claims.sub),
+        details={
+            "parent_election_id": str(parent.id),
+            "election_id": str(child.id),
+            "quorum_threshold_pct": SECOND_CONVOCATION_QUORUM,
+        },
+    )
+    await session.commit()
+    await session.refresh(child)
+    return AdminElectionResponse.model_validate(child)
 
 
 @router.get(
@@ -2947,6 +3286,7 @@ async def list_election_eligibility_members(
     if eligible is not None:
         statement = statement.where(MemberElectionStatus.eligible.is_(eligible))
     rows = (await session.execute(statement)).all()
+    voting_types = await load_voting_member_types(session, claims.org_id)
     return [
         AdminElectionEligibilityMemberResponse(
             member_id=member.id,
@@ -2959,7 +3299,12 @@ async def list_election_eligibility_members(
             alive=member.alive,
             eligible=snapshot.eligible,
             reason=snapshot.eligibility_reason
-            or _eligibility_reason(member.status, member.alive, member.member_type),
+            or _eligibility_reason(
+                member.status,
+                member.alive,
+                member.member_type,
+                voting_types,
+            ),
         )
         for snapshot, member in rows
     ]

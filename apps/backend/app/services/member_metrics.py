@@ -1,15 +1,11 @@
 """Aggregate roster metrics and statutory voting eligibility (estatus vs tipo).
 
-Tipos canónicos alineados al Capítulo I de los Estatutos S.V.I.F.:
-Activo (Art. 6), Temporal (Art. 6 § único), Asociado (Art. 10),
-Aspirante (Art. 13), Colectivo (Art. 16), Correspondiente (Art. 19),
-Honorario (Art. 22).
+HUB AgroForest Venezuela (Estatutos arts. 9 y 11; Reglamento Electoral art. 8):
+votan los tipos Activo y Asociado. El tipo vacío no confiere voto.
 
-Derecho a votar en elección de órganos (Art. 7h / 8h): Activo y Temporal
-(mismos derechos). Fundador se trata como Activo (Art. 6). Asociado tiene
-voz y voto en deliberaciones/comisiones, pero no el deber específico de
-votar órganos de la Sociedad. Aspirante, Colectivo, Correspondiente y
-Honorario intervienen con voz (sin voto electoral de órganos).
+La lista de tipos con voto es configurable por organización
+(`organizations.voting_member_types`). Temporal y Fundador siguen en el
+catálogo de tipos conocidos por compatibilidad de padrones históricos.
 """
 
 from __future__ import annotations
@@ -30,13 +26,11 @@ KNOWN_MEMBER_TYPES: tuple[str, ...] = (
 
 UNTITLED_MEMBER_TYPE = "Sin tipo"
 
-# Tipos con derecho a voto en elección de órganos (casefold).
+DEFAULT_VOTING_MEMBER_TYPES: tuple[str, ...] = ("Activo", "Asociado")
+
+# Compatibilidad con importaciones antiguas; la regla viva sale de la organización.
 VOTING_MEMBER_TYPE_KEYS: frozenset[str] = frozenset(
-    {
-        "activo",
-        "temporal",
-        "fundador",
-    }
+    label.casefold() for label in DEFAULT_VOTING_MEMBER_TYPES
 )
 
 
@@ -45,16 +39,47 @@ def normalize_member_type_label(raw: str | None) -> str:
     return text if text else UNTITLED_MEMBER_TYPE
 
 
-def member_type_grants_vote(member_type: str | None) -> bool:
-    """Return whether Tipo confers electoral vote for organ elections.
+def normalize_voting_member_types(raw: Iterable[str] | None) -> tuple[str, ...]:
+    """Return unique voting types, preserving first-seen capitalization."""
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for item in raw or ():
+        label = (item or "").strip()
+        if not label:
+            continue
+        key = label.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        ordered.append(label)
+    return tuple(ordered) if ordered else DEFAULT_VOTING_MEMBER_TYPES
 
-    Blank/null Tipo defaults to Activo (Art. 5: profesionales inscritos son
-    miembros activos) so legacy padrón rows remain votable.
+
+def voting_type_keys(voting_types: Sequence[str] | None = None) -> frozenset[str]:
+    labels = normalize_voting_member_types(voting_types)
+    return frozenset(label.casefold() for label in labels)
+
+
+def member_type_grants_vote(
+    member_type: str | None,
+    voting_types: Sequence[str] | None = None,
+) -> bool:
+    """Return whether Tipo confers electoral vote.
+
+    Blank/null Tipo never votes: the roster must declare a category.
     """
     label = normalize_member_type_label(member_type)
     if label == UNTITLED_MEMBER_TYPE:
-        return True
-    return label.casefold() in VOTING_MEMBER_TYPE_KEYS
+        return False
+    return label.casefold() in voting_type_keys(voting_types)
+
+
+def require_declared_member_type(member_type: str | None) -> str:
+    """Reject empty Tipo on create, update or import."""
+    label = (member_type or "").strip()
+    if not label:
+        raise ValueError("El tipo de miembro es obligatorio")
+    return label
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,11 +93,14 @@ def evaluate_voter_eligibility(
     status: str,
     alive: bool | None,
     member_type: str | None,
+    voting_types: Sequence[str] | None = None,
 ) -> VoterEligibilityDecision:
     """Decide snapshot eligibility: ACTIVE + vivo + tipo con derecho a voto."""
     status_value = (status or "").strip().upper()
     type_label = normalize_member_type_label(member_type)
-    type_ok = member_type_grants_vote(member_type)
+    allowed = normalize_voting_member_types(voting_types)
+    type_ok = member_type_grants_vote(member_type, allowed)
+    allowed_text = "/".join(allowed)
 
     if status_value != "ACTIVE":
         return VoterEligibilityDecision(
@@ -89,12 +117,17 @@ def evaluate_voter_eligibility(
             eligible=False,
             reason="Vivo no confirmado",
         )
+    if type_label == UNTITLED_MEMBER_TYPE:
+        return VoterEligibilityDecision(
+            eligible=False,
+            reason="Tipo vacío: el padrón debe declarar la categoría de membresía",
+        )
     if not type_ok:
         return VoterEligibilityDecision(
             eligible=False,
             reason=(
                 f"Tipo '{type_label}' sin derecho a voto electoral "
-                "(solo Activo/Temporal/Fundador)"
+                f"(solo {allowed_text})"
             ),
         )
     return VoterEligibilityDecision(

@@ -473,6 +473,9 @@
   .elections-status--tallied {
     @apply bg-violet-100 text-violet-900 dark:bg-violet-950 dark:text-violet-200;
   }
+  .elections-status--deserted {
+    @apply bg-rose-100 text-rose-900 dark:bg-rose-950 dark:text-rose-200;
+  }
 
   .ciclo-toolbar {
     @apply relative flex items-start gap-3 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-3 md:p-4;

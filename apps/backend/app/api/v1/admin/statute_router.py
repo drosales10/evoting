@@ -43,6 +43,7 @@ from app.services.statute_tally import (
 )
 from app.services.statute_tree import flatten_article_ids, load_statute_tree
 from app.services.tally_artifact import artifact_sha256, verify_artifact
+from app.services.voting_rules import load_voting_member_types
 
 router = APIRouter(prefix="/admin", tags=["admin-statutes"])
 
@@ -753,11 +754,13 @@ async def open_registration(
     except StatuteFlowError as exc:
         raise _flow(exc) from exc
     members = await session.scalars(select(Member).where(Member.organization_id == claims.org_id))
+    voting_types = await load_voting_member_types(session, claims.org_id)
     for member in members:
         decision = evaluate_voter_eligibility(
             status=member.status,
             alive=member.alive,
             member_type=member.member_type,
+            voting_types=voting_types,
         )
         session.add(
             StatuteMemberStatus(
