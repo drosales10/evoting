@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import ElectoralMunicipality, ElectoralRegion, ElectoralState, Member
+from app.services.member_metrics import require_declared_member_type
 
 EXCEL_SHEET_NAME = "Datos"
 # Order matches docs/Padron_Administrativo.xlsx (parse is by header name, not position).
@@ -199,7 +200,7 @@ def _parse_row(row: tuple[Any, ...], columns: dict[str, int], row_number: int) -
         dni=_required_text(value("Documento"), "Documento"),
         email=_required_text(value("Correo electrónico"), "Correo electrónico").lower(),
         status=_status(value("Estatus")),
-        member_type=_required_text(value("Tipo"), "Tipo"),
+        member_type=require_declared_member_type(_required_text(value("Tipo"), "Tipo")),
         membership_months=_optional_int(value("Membresía"), "Membresía") or 0,
         decade=_optional_int(value("Década"), "Década"),
         graduation_year=_optional_int(value("Año de Graduación"), "Año de Graduación"),

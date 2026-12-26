@@ -6,7 +6,7 @@
 |---|---|
 | Organización | ONG HUB AgroForest Venezuela |
 | Documento | Proyecto base de Reglamento Electoral |
-| Versión | 0.1 (borrador para revisión jurídica y estatutaria) |
+| Versión | 0.2 (sincronizado con Compendio de Reglamentos Internos v5.0) |
 | Fecha | 26 de diciembre de 2026 |
 | Zona horaria oficial | `America/Caracas` (UTC−4) |
 | Destinatarios | Comisión Electoral, Junta Directiva, miembros y auditores |
@@ -89,18 +89,19 @@ La gestión responsable de un bosque exige registro, trazabilidad y verificació
 
 **Artículo 5. Referencias a validar por asesoría jurídica.** **DRR.** Antes de aprobar, revisar la compatibilidad con: Constitución (arts. 28 y 60, sobre datos personales y vida privada; art. 63 como referente del sufragio libre y secreto); Código Civil en lo relativo a asociaciones civiles; Decreto con Fuerza de Ley sobre Mensajes de Datos y Firmas Electrónicas; y Ley Especial contra los Delitos Informáticos.
 
-**Artículo 5 bis. Alineación con el Compendio de Reglamentos Internos v4 (diciembre 2026).** **DRR.** Este proyecto debe leerse junto al *Compendio de Reglamentos Internos HUB AgroForest Venezuela* (Reglamento Electoral, arts. 1–27). La siguiente tabla resume brechas entre ese texto y la plataforma eVoting al 26-12-2026; donde no se indique parche, la brecha sigue abierta:
+**Artículo 5 bis. Alineación con el Compendio de Reglamentos Internos v5.0 (diciembre 2026).** **DRR.** Este proyecto debe leerse junto al *Compendio de Reglamentos Internos HUB AgroForest Venezuela (v5.0)* (Reglamento Electoral, arts. 1–28). La siguiente tabla resume la concordancia y las brechas residuales entre ese texto y la plataforma eVoting al 26-12-2026:
 
 | Tema (Compendio) | Texto relevante | Estado en eVoting |
 |---|---|---|
 | Comisión Electoral | Arts. 1–4 (integración, inhabilidades) | **DRR** manual; el software solo asigna roles administrativos |
-| Padrón dinámico | Art. 7 | Snapshot + congelamiento **[Sistema]**; bitácora de cambios del padrón: **no** (L-04) |
+| Padrón dinámico y veda | Arts. 8–9 | Snapshot + congelamiento **[Sistema]**; bitácora de cambios del padrón: **no** (L-04; cubierto por veda y exportaciones XLSX con SHA-256) |
 | Derecho al voto | Art. 8: Miembros **Activos y Asociados solventes** | **Parche 26-12-2026:** tipos con voto configurables; por defecto `Activo` y `Asociado`. Tipo vacío rechazado. Solvencia sigue siendo certificación previa de Tesorería (INACTIVE). |
 | Incompatibilidad familiar | Art. 11 | Validación **no** automatizada |
 | Convocatoria / cronograma −45 días | Arts. 12–14 | Ventanas y fases **[Sistema]**; plazos `[●]` por Comisión |
-| Modalidad de voto | Art. 13 (uninominal posible en órganos de control) | Motor `SLATE_PLURALITY`; modalidad `UNINOMINAL` exige un cargo y planchas de un candidato |
-| Doble factor | Art. 16 | OTP por correo; MFA solo operadores admin |
-| Mayoría y quórum | Arts. 18–19 | 30 % primera convocatoria; si desierta, segunda con 15 % en 15 días |
+| Modalidad de voto | Art. 13 (plancha integral / unipersonal `UNINOMINAL`) | **Alineado [Sistema]:** motor `SLATE_PLURALITY`; modalidad `UNINOMINAL` exige un cargo y planchas de un candidato |
+| Autenticación (OTP / MFA) | Art. 16 (OTP correo + token emisión; MFA solo operadores) | **Alineado [Sistema]:** OTP de 6 dígitos por correo + token de 10 min; TOTP/MFA obligatorio solo para operadores admin |
+| Mayoría y quórum | Art. 19 (30 % 1ª conv. / 15 % 2ª conv. en 15 días; abstención) | **Alineado [Sistema]:** quórum 30 % primera convocatoria; `declare-deserted` sin descifrar y `second-convocation` con 15 % en 15 días |
+| Impugnación de resultados | Art. 21 (48 horas; 72 h Comisión; 48 h apelación Tribunal Disciplinario) | **DRR** manual (sincronizado en Arts. 41 y 114) |
 | Voto electrónico auditable | Art. 22 | Cifrado, urna, escrutinio local, `/verify` **[Sistema]** con limitaciones Anexo D |
 
 **Artículo 6. Categorías de membresía.**
@@ -245,7 +246,7 @@ La consulta de estatutos no tiene alcance territorial: participa el padrón de t
 
 1. `status = ACTIVE` (en XLSX, `Activo`);
 2. `Vivo` confirmado expresamente como verdadero (un valor vacío **no** cuenta); y
-3. tipo `Activo`, `Temporal`, `Fundador` o vacío.
+3. tipo incluido en `organizations.voting_member_types` (por defecto `Activo` y `Asociado`). Un tipo vacío se rechaza en el alta y no confiere voto.
 
 El motivo de cada decisión queda guardado en el snapshot.
 
@@ -253,7 +254,7 @@ El motivo de cada decisión queda guardado en el snapshot.
 
 **Artículo 31. Calidad del padrón.** **DRR.** Antes de abrir el registro:
 
-- Ningún miembro debe tener el tipo vacío (el sistema lo trataría como votante).
+- Ningún miembro debe tener el tipo vacío (el sistema lo rechaza en alta e importación y no le confiere voto).
 - Todo elector debe tener un correo válido, personal y bajo su control. **[Sistema]** Sin un correo entregable no se envía el OTP y el miembro **no puede votar**.
 - Se publica una lista provisional (nombre y código, sin documento ni correo completos) y se abre un lapso de reclamos de `[●]` días.
 
@@ -320,7 +321,7 @@ La plataforma no ofrece retroceso de estado, suspensión, prórroga ni edición 
 | Silencio electoral | D − 1 |
 | Votación | D (mínimo `[●]` horas; se sugieren 24 a 72) |
 | Cierre y escrutinio | Dentro de las 24 horas siguientes al fin |
-| Impugnación de resultados | 5 días hábiles tras la publicación |
+| Impugnación de resultados | 48 horas tras la publicación (Art. 21 del Compendio v5.0) |
 
 **Artículo 42. Errores detectados.** **[Sistema]** No hay funciones para editar o borrar elecciones, cargos, planchas ni candidatos ya creados. **DRR.** Un error material antes de `ACTIVE` obliga a anular el proceso por resolución y crear una elección nueva. Un cambio en la cantidad de miembros del alcance después de congelar impide la activación y obliga a lo mismo.
 
@@ -363,7 +364,7 @@ La plataforma no ofrece retroceso de estado, suspensión, prórroga ni edición 
 | Miembro INACTIVE | Estatus inactivo |
 | Vivo marcado como 0 | Fallecimiento registrado |
 | Vivo no confirmado | Campo vacío |
-| Tipo sin derecho a voto | Asociado, Aspirante, Colectivo, Correspondiente, Honorario u otro |
+| Tipo sin derecho a voto | Aspirante, Honorario, tipo vacío u otro fuera de `voting_member_types` |
 | Fuera del alcance | No figura en el snapshot |
 
 **Artículo 53. Inhabilitaciones estatutarias.** **DRR.** Suspensión disciplinaria firme, insolvencia cuando los Estatutos la sancionen así, o pérdida de la condición de miembro. Exigen debido proceso y se aplican antes de abrir el registro.
@@ -607,7 +608,7 @@ Este Título es íntegramente **Disposición reglamentaria recomendada**. La pla
 | Padrón y elegibilidad | 3 días hábiles desde la lista provisional | Comisión |
 | Admisión de planchas o candidatos | 3 días hábiles desde la resolución | Comisión |
 | Incidentes de votación | Hasta 24 horas tras el fin de la ventana | Comisión |
-| Resultados | 5 días hábiles desde la publicación | Comisión; apelación ante `[●]` |
+| Resultados | 48 horas desde la publicación | Comisión (decide en 72 h); apelación única ante el Tribunal Disciplinario en 48 h (Art. 21 del Compendio v5.0) |
 
 **Artículo 115. Requisitos.** Escrito con identificación, hechos, pruebas, norma infringida y petición. Se notifica a los interesados, se oye su respuesta y se decide de forma motivada en `[●]` días hábiles.
 
@@ -667,7 +668,7 @@ Este Título es íntegramente **Disposición reglamentaria recomendada**. La pla
 | Función | Estado | Cómo se cubre lo faltante |
 |---|---|---|
 | Padrón, alta individual y XLSX con validación previa | Implementado | Protocolo Art. 26 |
-| Elegibilidad por estatus, vivo y tipo | Implementado (regla fija) | Art. 6 |
+| Elegibilidad por estatus, vivo y tipo | Implementado (configurable por organización; defecto `Activo` y `Asociado`; rechaza tipo vacío) | Art. 6 y L-07 |
 | Solvencia, antigüedad, sanciones | No implementado | Art. 30 |
 | Territorio N1–N5 y alcance nacional, regional, estadal | Implementado | — |
 | Snapshot y congelamiento | Implementado | Veda Art. 37 |

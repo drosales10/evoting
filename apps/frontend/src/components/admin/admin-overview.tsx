@@ -1227,7 +1227,8 @@ export function AdminOverview({
         <div>
           <span className="eyebrow">Padrón · Tipo</span>
           <p className="mt-1 text-sm text-[var(--muted)]">
-            Categorías del HUB AgroForest. Votan Activo y Asociado. El tipo es obligatorio.
+            Categorías del HUB AgroForest: Activo, Asociado, Aspirante, Honorario y Sin tipo.
+            Votan Activo y Asociado. El tipo es obligatorio.
           </p>
           <div className="surface-grid mt-2 !my-0 sm:!grid-cols-2 md:!grid-cols-3 xl:!grid-cols-4">
             {(overview.member_type_counts ?? []).map((item) => (

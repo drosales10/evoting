@@ -4,8 +4,9 @@ HUB AgroForest Venezuela (Estatutos arts. 9 y 11; Reglamento Electoral art. 8):
 votan los tipos Activo y Asociado. El tipo vacío no confiere voto.
 
 La lista de tipos con voto es configurable por organización
-(`organizations.voting_member_types`). Temporal y Fundador siguen en el
-catálogo de tipos conocidos por compatibilidad de padrones históricos.
+(`organizations.voting_member_types`). El catálogo de membresía del HUB es
+Activo, Asociado, Aspirante y Honorario. Los registros sin tipo se cuentan
+como «Sin tipo» y no votan.
 """
 
 from __future__ import annotations
@@ -16,11 +17,8 @@ from dataclasses import dataclass
 # Categorías estatutarias de membresía (columna Tipo). Distintas del estatus ACTIVE/INACTIVE.
 KNOWN_MEMBER_TYPES: tuple[str, ...] = (
     "Activo",
-    "Temporal",
     "Asociado",
     "Aspirante",
-    "Colectivo",
-    "Correspondiente",
     "Honorario",
 )
 
@@ -33,10 +31,26 @@ VOTING_MEMBER_TYPE_KEYS: frozenset[str] = frozenset(
     label.casefold() for label in DEFAULT_VOTING_MEMBER_TYPES
 )
 
+DECLARED_MEMBER_TYPE_ERROR = (
+    "El tipo de miembro debe ser Activo, Asociado, Aspirante u Honorario"
+)
+
 
 def normalize_member_type_label(raw: str | None) -> str:
     text = (raw or "").strip()
     return text if text else UNTITLED_MEMBER_TYPE
+
+
+def canonical_member_type(raw: str | None) -> str | None:
+    """Return the catalog label when Tipo matches a HUB category."""
+    label = (raw or "").strip()
+    if not label:
+        return None
+    key = label.casefold()
+    for known in KNOWN_MEMBER_TYPES:
+        if known.casefold() == key:
+            return known
+    return None
 
 
 def normalize_voting_member_types(raw: Iterable[str] | None) -> tuple[str, ...]:
@@ -75,11 +89,14 @@ def member_type_grants_vote(
 
 
 def require_declared_member_type(member_type: str | None) -> str:
-    """Reject empty Tipo on create, update or import."""
+    """Reject empty or obsolete Tipo on create, update or import."""
     label = (member_type or "").strip()
     if not label:
         raise ValueError("El tipo de miembro es obligatorio")
-    return label
+    canonical = canonical_member_type(label)
+    if canonical is None:
+        raise ValueError(DECLARED_MEMBER_TYPE_ERROR)
+    return canonical
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,34 +161,24 @@ def build_member_type_counts(
     *,
     known_types: Sequence[str] = KNOWN_MEMBER_TYPES,
 ) -> list[tuple[str, int]]:
-    """Merge DB group-by rows into ordered (label, count) pairs.
+    """Merge DB group-by rows into the HUB catalog plus untitled records.
 
-    Always includes known types (even at 0). Unknown labels from data follow,
-    sorted by descending count then name. Null/blank become \"Sin tipo\".
-    Case variants of the same label are merged.
+    Always includes Activo, Asociado, Aspirante, Honorario and Sin tipo,
+    even at zero. Blank values count as Sin tipo. Obsolete SVIF labels are
+    omitted from the metric cards. Case variants of the same label are merged.
     """
-    aggregates: dict[str, tuple[str, int]] = {}
+    aggregates: dict[str, int] = {known.casefold(): 0 for known in known_types}
+    untitled = 0
     for raw, count in rows:
         label = normalize_member_type_label(raw)
-        key = label.casefold()
-        if key in aggregates:
-            display, previous = aggregates[key]
-            aggregates[key] = (display, previous + int(count))
-        else:
-            aggregates[key] = (label, int(count))
+        if label == UNTITLED_MEMBER_TYPE:
+            untitled += int(count)
+            continue
+        canonical = canonical_member_type(raw)
+        if canonical is None:
+            continue
+        aggregates[canonical.casefold()] += int(count)
 
-    result: list[tuple[str, int]] = []
-    for known in known_types:
-        key = known.casefold()
-        if key in aggregates:
-            _, count = aggregates.pop(key)
-            result.append((known, count))
-        else:
-            result.append((known, 0))
-
-    extras = sorted(
-        aggregates.values(),
-        key=lambda item: (-item[1], item[0].casefold()),
-    )
-    result.extend(extras)
+    result = [(known, aggregates[known.casefold()]) for known in known_types]
+    result.append((UNTITLED_MEMBER_TYPE, untitled))
     return result

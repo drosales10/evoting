@@ -126,15 +126,14 @@ function participationLabel(item: MemberParticipation): string {
     : "No elegible";
 }
 
-const SUGGESTED_MEMBER_TYPES = [
-  "Activo",
-  "Temporal",
-  "Asociado",
-  "Aspirante",
-  "Colectivo",
-  "Correspondiente",
-  "Honorario",
-] as const;
+const ASSIGNABLE_MEMBER_TYPES = ["Activo", "Asociado", "Aspirante", "Honorario"] as const;
+
+function canonicalAssignableMemberType(value: string): string {
+  const match = ASSIGNABLE_MEMBER_TYPES.find(
+    (type) => type.toLowerCase() === value.trim().toLowerCase(),
+  );
+  return match ?? "";
+}
 
 
 const emptyForm = (): MemberFormState => ({
@@ -167,7 +166,7 @@ function memberToForm(member: Member): MemberFormState {
     dni: member.dni,
     email: member.email,
     status: member.status || "ACTIVE",
-    member_type: member.member_type ?? "",
+    member_type: canonicalAssignableMemberType(member.member_type ?? "") || (member.member_type ?? ""),
     membership_months: String(member.membership_months ?? 0),
     decade: member.decade != null ? String(member.decade) : "",
     graduation_year: member.graduation_year != null ? String(member.graduation_year) : "",
@@ -986,11 +985,6 @@ export function PadronCatalog() {
 
   return (
     <DashboardShell>
-      <datalist id="member-type-options">
-        {SUGGESTED_MEMBER_TYPES.map((type) => (
-          <option key={type} value={type} />
-        ))}
-      </datalist>
       <div className="space-y-6">
         <div>
           <h2 className="text-xl font-semibold">Padrón administrativo</h2>
@@ -1035,13 +1029,13 @@ export function PadronCatalog() {
             <p className="mb-2 text-sm text-[var(--muted)]">
               Categorías de membresía del HUB AgroForest. Votan{" "}
               {(summary?.voting_member_types ?? ["Activo", "Asociado"]).join(" y ")}. El tipo es
-              obligatorio; un registro sin tipo no entra al padrón electoral. Otros tipos aparecen
-              si existen en el padrón.
+              obligatorio. Las categorías vigentes son Activo, Asociado, Aspirante, Honorario y
+              Sin tipo.
               {summary?.roster_locked
                 ? " El padrón está en veda: no se pueden cambiar correos, documentos ni altas hasta publicar el acta."
                 : ""}
             </p>
-            <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
+            <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
               {(summary?.member_type_counts ?? []).map((item) => (
                 <div className="card-panel" key={item.member_type}>
                   <p className="text-xs font-bold uppercase tracking-wide text-[var(--muted)]">
@@ -1232,14 +1226,19 @@ export function PadronCatalog() {
             value={form.registry_code}
             onChange={(e) => setForm({ ...form, registry_code: e.target.value })}
           />
-          <input
+          <select
             className="input-field"
-            list="member-type-options"
-            placeholder="Tipo obligatorio (Activo o Asociado…)"
             required
             value={form.member_type}
             onChange={(e) => setForm({ ...form, member_type: e.target.value })}
-          />
+          >
+            <option value="">Tipo obligatorio</option>
+            {ASSIGNABLE_MEMBER_TYPES.map((type) => (
+              <option key={type} value={type}>
+                {type}
+              </option>
+            ))}
+          </select>
           <input
             className="input-field"
             placeholder="Década"
@@ -1704,14 +1703,23 @@ export function PadronCatalog() {
                 </label>
                 <label className="text-sm font-bold">
                   Tipo de miembro
-                  <input
+                  <select
                     className="input-field mt-1"
-                    list="member-type-options"
-                    placeholder="Activo, Asociado, Aspirante…"
                     required
-                    value={editForm.member_type}
+                    value={canonicalAssignableMemberType(editForm.member_type)}
                     onChange={(e) => setEditForm({ ...editForm, member_type: e.target.value })}
-                  />
+                  >
+                    <option value="">
+                      {editForm.member_type.trim()
+                        ? `Reasignar tipo (${editForm.member_type})`
+                        : "Sin tipo — seleccione una categoría"}
+                    </option>
+                    {ASSIGNABLE_MEMBER_TYPES.map((type) => (
+                      <option key={type} value={type}>
+                        {type}
+                      </option>
+                    ))}
+                  </select>
                 </label>
                 <label className="text-sm font-bold">
                   Década

@@ -97,9 +97,10 @@ export default function AdminHomePage() {
         <div>
           <p className="eyebrow mb-2">Padrón · Tipo</p>
           <p className="mb-2 text-sm text-[var(--muted)]">
-            Categorías del HUB AgroForest. Votan Activo y Asociado. El tipo es obligatorio.
+            Categorías del HUB AgroForest: Activo, Asociado, Aspirante, Honorario y Sin tipo.
+            Votan Activo y Asociado. El tipo es obligatorio.
           </p>
-          <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7">
+          <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
             {(overview?.member_type_counts ?? []).map((item) => (
               <div className="card-panel" key={item.member_type}>
                 <p className="text-xs font-bold uppercase tracking-wide text-[var(--muted)]">

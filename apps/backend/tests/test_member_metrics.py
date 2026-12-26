@@ -22,11 +22,8 @@ def test_normalize_blank_member_type() -> None:
 def test_known_member_types_match_estatutos() -> None:
     assert KNOWN_MEMBER_TYPES == (
         "Activo",
-        "Temporal",
         "Asociado",
         "Aspirante",
-        "Colectivo",
-        "Correspondiente",
         "Honorario",
     )
 
@@ -34,14 +31,14 @@ def test_known_member_types_match_estatutos() -> None:
 def test_build_member_type_counts_includes_known_zeros() -> None:
     counts = dict(build_member_type_counts([("Asociado", 4), (None, 2)]))
     assert counts["Activo"] == 0
-    assert counts["Temporal"] == 0
     assert counts["Asociado"] == 4
     assert counts["Aspirante"] == 0
-    assert counts["Colectivo"] == 0
-    assert counts["Correspondiente"] == 0
     assert counts["Honorario"] == 0
     assert counts[UNTITLED_MEMBER_TYPE] == 2
-    assert list(counts)[: len(KNOWN_MEMBER_TYPES)] == list(KNOWN_MEMBER_TYPES)
+    assert list(counts) == [*KNOWN_MEMBER_TYPES, UNTITLED_MEMBER_TYPE]
+    assert "Temporal" not in counts
+    assert "Colectivo" not in counts
+    assert "Correspondiente" not in counts
 
 
 def test_build_member_type_counts_merges_case_variants() -> None:
@@ -49,12 +46,14 @@ def test_build_member_type_counts_merges_case_variants() -> None:
     assert counts["Activo"] == 5
 
 
-def test_build_member_type_counts_appends_unknown_types() -> None:
-    ordered = build_member_type_counts([("Honorario", 7), ("Vitalicio", 1), ("Fundador", 3)])
+def test_build_member_type_counts_omits_obsolete_svif_types() -> None:
+    ordered = build_member_type_counts(
+        [("Honorario", 7), ("Temporal", 4), ("Colectivo", 2), ("Correspondiente", 1)]
+    )
     labels = [label for label, _ in ordered]
-    assert labels[: len(KNOWN_MEMBER_TYPES)] == list(KNOWN_MEMBER_TYPES)
+    assert labels == [*KNOWN_MEMBER_TYPES, UNTITLED_MEMBER_TYPE]
     assert dict(ordered)["Honorario"] == 7
-    assert labels[len(KNOWN_MEMBER_TYPES) :] == ["Fundador", "Vitalicio"]
+    assert "Temporal" not in dict(ordered)
 
 
 def test_member_type_grants_vote_for_hub_organ_elections() -> None:
@@ -64,26 +63,31 @@ def test_member_type_grants_vote_for_hub_organ_elections() -> None:
     assert member_type_grants_vote("Fundador") is False
     assert member_type_grants_vote(None) is False
     assert member_type_grants_vote("Aspirante") is False
-    assert member_type_grants_vote("Colectivo") is False
-    assert member_type_grants_vote("Correspondiente") is False
     assert member_type_grants_vote("Honorario") is False
 
 
 def test_member_type_grants_vote_respects_organization_list() -> None:
-    svif = ("Activo", "Temporal", "Fundador")
-    assert member_type_grants_vote("Temporal", svif) is True
-    assert member_type_grants_vote("Asociado", svif) is False
-    assert member_type_grants_vote(None, svif) is False
+    custom = ("Activo", "Honorario")
+    assert member_type_grants_vote("Honorario", custom) is True
+    assert member_type_grants_vote("Asociado", custom) is False
+    assert member_type_grants_vote(None, custom) is False
 
 
-def test_require_declared_member_type_rejects_blank() -> None:
+def test_require_declared_member_type_rejects_blank_and_obsolete() -> None:
     assert require_declared_member_type(" Asociado ") == "Asociado"
+    assert require_declared_member_type("activo") == "Activo"
     try:
         require_declared_member_type("  ")
     except ValueError as exc:
         assert "obligatorio" in str(exc)
     else:
         raise AssertionError("blank type must be rejected")
+    try:
+        require_declared_member_type("Temporal")
+    except ValueError as exc:
+        assert "Activo, Asociado, Aspirante u Honorario" in str(exc)
+    else:
+        raise AssertionError("obsolete SVIF type must be rejected")
 
 
 def test_evaluate_voter_eligibility_requires_status_alive_and_type() -> None:
